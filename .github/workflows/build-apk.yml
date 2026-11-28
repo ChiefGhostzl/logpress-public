@@ -1,0 +1,87 @@
+# Builds a sideloadable release APK for hasaneyldrm/logpress-public.
+#
+# Put this file at .github/workflows/build-apk.yml in YOUR fork.
+# Optional: also put exercises-dataset's data/exercises.json at dataset/exercises.json
+# and merge-dataset.mjs at scripts/merge-dataset.mjs to bundle the 1,324-exercise library.
+#
+# Result: Actions run -> Artifacts -> logpress-apk -> app-release.apk
+
+name: build-apk
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.1.12297006"
+          yes | sdkmanager --licenses > /dev/null || true
+
+      - name: npm install
+        run: npm install --no-audit --no-fund
+
+      - name: Patch react-native-config for Android
+        run: |
+          if ! grep -q dotenv.gradle android/app/build.gradle; then
+            echo "apply from: project(':react-native-config').projectDir.getPath() + \"/dotenv.gradle\"" >> android/app/build.gradle
+          fi
+          tail -n 2 android/app/build.gradle
+
+      - name: Enable offline demo mode
+        run: sed -i 's/OFFLINE_MODE *= *[a-zA-Z]*/OFFLINE_MODE = true/' src/config/offline.ts && grep OFFLINE_MODE src/config/offline.ts
+
+      - name: Merge exercises dataset (skipped when dataset/exercises.json is absent)
+        run: |
+          if [ -f dataset/exercises.json ] && [ -f scripts/merge-dataset.mjs ]; then
+            node scripts/merge-dataset.mjs --input dataset/exercises.json --app .
+          else
+            echo "no dataset/exercises.json - keeping the app's bundled library"
+          fi
+
+      - name: Build release APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/*.apk out/LogPress.apk
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: logpress-apk
+          path: out/LogPress.apk
+          if-no-files-found: error
+          retention-days: 30
