@@ -1,4 +1,10 @@
 # Builds a sideloadable release APK for hasaneyldrm/logpress-public.
+# v4: npm peer-resolution fix.
+#     `lottie-react-native@^7.2.2` now resolves to 7.5.1, whose peer range is
+#     react@">=19.2", while this app pins react 19.1.0 (RN 0.80). npm 10 treats that
+#     as a hard ERESOLVE. We pin lottie back to the version the app was written
+#     against (7.2.2) and install with --legacy-peer-deps for the rest.
+#
 # v3: dropped android-actions/setup-android@v3. That action calls `sdkmanager tools`
 #     internally and dies with "Failed to find package 'tools'" (the legacy 'tools'
 #     package no longer exists in Google's SDK repo, and the runner ships
@@ -64,8 +70,12 @@ jobs:
             exit 1
           }
 
-      - name: npm install
-        run: npm install --no-audit --no-fund --loglevel=error
+      - name: Pin lottie and install dependencies
+        run: |
+          set -x
+          npm pkg set "dependencies.lottie-react-native=7.2.2"
+          npm install --no-audit --no-fund --loglevel=error --legacy-peer-deps
+          node -e "console.log('react', require('react/package.json').version); console.log('lottie', require('lottie-react-native/package.json').version)"
 
       - name: Patch react-native-config for Android
         run: |
