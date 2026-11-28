@@ -1,10 +1,12 @@
 # Builds a sideloadable release APK for hasaneyldrm/logpress-public.
+# v3: dropped android-actions/setup-android@v3. That action calls `sdkmanager tools`
+#     internally and dies with "Failed to find package 'tools'" (the legacy 'tools'
+#     package no longer exists in Google's SDK repo, and the runner ships
+#     cmdline-tools 16.0 which can no longer resolve it).
+#     GitHub's ubuntu runners already have a full Android SDK preinstalled, so we
+#     just use it directly.
 #
 # Put this file at .github/workflows/build-apk.yml in YOUR fork.
-# Optional: also put exercises-dataset's data/exercises.json at dataset/exercises.json
-# and merge-dataset.mjs at scripts/merge-dataset.mjs to bundle the 1,324-exercise library.
-#
-# Result: Actions run -> Artifacts -> logpress-apk -> app-release.apk
 
 name: build-apk
 
@@ -19,6 +21,10 @@ on:
 permissions:
   contents: read
 
+env:
+  ANDROID_HOME: /usr/local/lib/android/sdk
+  ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -29,25 +35,37 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
+      - name: Locate the preinstalled Android SDK
         run: |
-          sdkmanager --install \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "ndk;27.1.12297006"
-          yes | sdkmanager --licenses > /dev/null || true
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          java -version 2>&1 | head -2
+          node -v
+          ls "$ANDROID_HOME" || true
+          ls -d "$ANDROID_HOME"/cmdline-tools/*/bin 2>/dev/null || true
+
+      - name: Accept licenses, then install SDK packages
+        run: |
+          set -x
+          SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | tail -1)
+          echo "using $SDKMANAGER"
+          "$SDKMANAGER" --version
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.1.12297006" || {
+            echo "::group::sdkmanager --list_installed"
+            "$SDKMANAGER" --list_installed || true
+            echo "::endgroup::"
+            exit 1
+          }
 
       - name: npm install
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund --loglevel=error
 
       - name: Patch react-native-config for Android
         run: |
@@ -57,7 +75,9 @@ jobs:
           tail -n 2 android/app/build.gradle
 
       - name: Enable offline demo mode
-        run: sed -i 's/OFFLINE_MODE *= *[a-zA-Z]*/OFFLINE_MODE = true/' src/config/offline.ts && grep OFFLINE_MODE src/config/offline.ts
+        run: |
+          sed -i 's/OFFLINE_MODE *= *[a-zA-Z]*/OFFLINE_MODE = true/' src/config/offline.ts
+          grep -n OFFLINE_MODE src/config/offline.ts
 
       - name: Merge exercises dataset (skipped when dataset/exercises.json is absent)
         run: |
