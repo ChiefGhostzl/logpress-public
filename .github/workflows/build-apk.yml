@@ -1,4 +1,13 @@
 # Builds a sideloadable release APK for hasaneyldrm/logpress-public.
+# v9: lottie-react-native 7.2.2 does not compile on Kotlin 2.1 / RN 0.80:
+#       e: LottieAnimationViewPropertyManager.kt:249:26 Initializer type mismatch:
+#          expected 'Int', actual 'Int?'
+#       e: LottieAnimationViewPropertyManager.kt:250:13 Type mismatch:
+#          inferred type is 'Int?', but 'Int' was expected.
+#     Upstream fixed it in 7.2.3 (`getColor(...) ?: Color.TRANSPARENT`), whose peer
+#     deps are permissive (react "*", react-native ">=0.46"), so we force 7.2.3
+#     before the resolver runs. 7.5.1 cannot be used: it demands react >=19.2.
+#
 # v8: pinning now asks the registry instead of trusting the declared floor.
 #     `react-native-adapty@2.10.3` (the floor of `^2.10.3`) was never published,
 #     so the blind pin-all in v7 died with `npm error notarget No matching version
@@ -85,6 +94,8 @@ jobs:
       - name: Resolve caret ranges against npm, then install
         run: |
           set -x
+          # lottie 7.2.2 fails to compile on Kotlin 2.1; 7.2.3 carries the fix.
+          npm pkg set dependencies.lottie-react-native=7.2.3
           node <<'NODE'
           const { execFileSync } = require("child_process");
           const fs = require("fs");
