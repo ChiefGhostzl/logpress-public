@@ -1,4 +1,12 @@
 # Builds a sideloadable release APK for hasaneyldrm/logpress-public.
+# v11: the release variant signs with signingConfigs.debug, but the RN template's
+#     android/app/debug.keystore is gitignored, so a clean clone has none and the
+#     build dies at:
+#       Execution failed for task ':app:validateSigningRelease'.
+#       Keystore file '.../android/app/debug.keystore' not found for signing config 'debug'.
+#     Fix: regenerate that keystore with the alias/passwords the debug config expects
+#     (androiddebugkey / android / android) right before the build.
+#
 # v10: react-native-video 6.15.0 fails on Kotlin 2.1 / RN 0.80:
 #       e: VideoEventEmitter.kt:293:53 Type argument is not within its bounds:
 #          must be subtype of 'Event<Event<*>>'
@@ -192,6 +200,21 @@ jobs:
           sed -i 's/^reactNativeArchitectures=.*/reactNativeArchitectures=arm64-v8a/' android/gradle.properties
           sed -i 's|^org.gradle.jvmargs=.*|org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m|' android/gradle.properties
           grep -E 'newArchEnabled|reactNativeArchitectures|org.gradle.jvmargs' android/gradle.properties
+
+      - name: Recreate the debug keystore the release signing config points at
+        run: |
+          # android/app/build.gradle signs the release variant with signingConfigs.debug,
+          # and that config hardcodes storeFile file('debug.keystore'). The template ships
+          # that file, but it is gitignored here, so a fresh clone has nothing to sign with.
+          rm -f android/app/debug.keystore
+          keytool -genkeypair -v \
+            -keystore android/app/debug.keystore \
+            -storetype PKCS12 \
+            -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US"
+          keytool -list -keystore android/app/debug.keystore -storepass android | tail -2
 
       - name: Build release APK
         run: |
