@@ -1,14 +1,21 @@
 # Builds a sideloadable release APK for hasaneyldrm/logpress-public.
+# v8: pinning now asks the registry instead of trusting the declared floor.
+#     `react-native-adapty@2.10.3` (the floor of `^2.10.3`) was never published,
+#     so the blind pin-all in v7 died with `npm error notarget No matching version
+#     found for react-native-adapty@2.10.3`. Now each caret range is resolved
+#     against npm: exact floor if it exists, otherwise the nearest published
+#     version >= floor within the same major, otherwise the range is left alone.
+#
 # v7: caret-drift fix, systematic. `react-native-screens@^4.11.1` resolved to a newer
 #     4.x whose codegen spec RN 0.80's parser rejects:
 #       Error: The first argument of method showColumn must be of type React.ElementRef<>
 #     Note this runs even with newArchEnabled=false - RN 0.80 always runs codegen for
-#     libraries that declare codegenConfig. Fix: rewrite every caret range in
-#     package.json to its declared minimum (what the author actually built against).
+#     libraries that declare codegenConfig.
 #
 # v6: newArchEnabled=false, arm64-v8a only, bigger Gradle heap.
 # v5: gradle failure summary printed on failure.
 # v4: npm peer-resolution fix (react 19.1.0 vs lottie 7.5.1 peer >=19.2).
+#     lottie stays pinned to 7.2.2 by the v8 resolver as well.
 #
 # v3: dropped android-actions/setup-android@v3. That action calls `sdkmanager tools`
 #     internally and dies with "Failed to find package 'tools'" (the legacy 'tools'
@@ -75,26 +82,68 @@ jobs:
             exit 1
           }
 
-      - name: Pin dependency ranges to their declared minimums, then install
+      - name: Resolve caret ranges against npm, then install
         run: |
           set -x
-          node -e '
+          node <<'NODE'
+          const { execFileSync } = require("child_process");
           const fs = require("fs");
-          const p = JSON.parse(fs.readFileSync("package.json", "utf8"));
-          const changed = [];
-          for (const sec of ["dependencies", "devDependencies"]) {
-            for (const [k, v] of Object.entries(p[sec] || {})) {
-              if (typeof v === "string" && v.startsWith("^")) {
-                p[sec][k] = v.slice(1);
-                changed.push(k + ": " + v + " -> " + p[sec][k]);
+
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          const parts = (v) => v.split(".").map((n) => parseInt(n, 10) || 0);
+          const cmp = (a, b) => {
+            const A = parts(a), B = parts(b);
+            for (let i = 0; i < 3; i++) if (A[i] !== B[i]) return A[i] - B[i];
+            return 0;
+          };
+          const published = (name) => {
+            try {
+              const raw = execFileSync("npm", ["view", name, "versions", "--json"], {
+                stdio: ["ignore", "pipe", "ignore"],
+                timeout: 120000,
+              }).toString();
+              const parsed = JSON.parse(raw);
+              // npm prints a bare string when a package has exactly one version
+              return (Array.isArray(parsed) ? parsed : [parsed]).filter((v) => typeof v === "string");
+            } catch (err) {
+              return null;
+            }
+          };
+
+          const changes = [];
+          let offline = false;
+
+          for (const section of ["dependencies", "devDependencies"]) {
+            for (const [name, range] of Object.entries(pkg[section] || {})) {
+              if (typeof range !== "string" || !range.startsWith("^")) continue;
+              const floor = range.slice(1);
+              const all = published(name);
+              if (!all) { offline = true; changes.push(`${name}: ${range} -> left as is (npm view failed)`); continue; }
+              const stable = all.filter((v) => /^\d+\.\d+\.\d+$/.test(v));
+              if (stable.includes(floor)) {
+                pkg[section][name] = floor;
+                changes.push(`${name}: ${range} -> ${floor}`);
+                continue;
+              }
+              const major = floor.split(".")[0];
+              const candidate = stable
+                .filter((v) => v.split(".")[0] === major && cmp(v, floor) >= 0)
+                .sort(cmp)[0];
+              if (candidate) {
+                pkg[section][name] = candidate;
+                changes.push(`${name}: ${range} -> ${candidate} (floor ${floor} unpublished)`);
+              } else {
+                changes.push(`${name}: ${range} -> left as is (nothing >= ${floor} in ${major}.x)`);
               }
             }
           }
-          fs.writeFileSync("package.json", JSON.stringify(p, null, 2) + "\n");
-          console.log(changed.join("\n") || "(nothing to pin)");
-          '
+
+          console.log(changes.join("\n") || "(nothing to resolve)");
+          if (offline) console.log("::warning::npm view failed for some packages - their ranges were left untouched");
+          fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          NODE
           npm install --no-audit --no-fund --loglevel=error --legacy-peer-deps
-          node -e "for (const m of ['react','react-native','react-native-screens','lottie-react-native']) console.log(m, require(m + '/package.json').version)"
+          node -e "for (const m of ['react','react-native','react-native-screens','lottie-react-native','react-native-adapty']) { try { console.log(m, require(m + '/package.json').version) } catch (e) { console.log(m, 'MISSING') } }"
 
       - name: Patch react-native-config for Android
         run: |
