@@ -97,11 +97,31 @@ jobs:
             echo "no dataset/exercises.json - keeping the app's bundled library"
           fi
 
+      - name: Tune gradle for CI (legacy arch, arm64 only, bigger heap)
+        run: |
+          set -x
+          sed -i 's/^newArchEnabled=.*/newArchEnabled=false/' android/gradle.properties
+          sed -i 's/^reactNativeArchitectures=.*/reactNativeArchitectures=arm64-v8a/' android/gradle.properties
+          sed -i 's|^org.gradle.jvmargs=.*|org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m|' android/gradle.properties
+          grep -E 'newArchEnabled|reactNativeArchitectures|org.gradle.jvmargs' android/gradle.properties
+
       - name: Build release APK
         run: |
+          set +e
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            echo "::group::=== GRADLE FAILURE SUMMARY ==="
+            grep -n -B 2 -A 30 "What went wrong" /tmp/gradle.log || echo "(no 'What went wrong' block found)"
+            echo "--- failed tasks ---"
+            grep -nE "^> Task .* FAILED|^FAILURE:" /tmp/gradle.log | head -20 || true
+            echo "--- last errors ---"
+            grep -nE "^e: |error:|Error:|error TS|Cannot find|Could not resolve" /tmp/gradle.log | tail -25 || true
+            echo "::endgroup::"
+          fi
+          exit "$rc"
 
       - name: Collect APK
         run: |
